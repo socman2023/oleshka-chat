@@ -352,7 +352,7 @@
       return x.slice(0,8)+'-'+x.slice(8,12)+'-'+x.slice(12,16)+'-'+x.slice(16,20)+'-'+x.slice(20);
     }
     let conversation = [], pendingDelivery=null;
-    const retryDelivery=document.createElement('button');retryDelivery.type='button';retryDelivery.className='new-chat';retryDelivery.textContent='Повторить';retryDelivery.hidden=true;errorBox.after(retryDelivery);
+    const retryDelivery=document.createElement('button');retryDelivery.type='button';retryDelivery.className='new-chat';retryDelivery.style.cssText='align-self:center;';retryDelivery.textContent='Повторить';retryDelivery.hidden=true;errorBox.after(retryDelivery);
     let recoveryTimer=0, recoveryRounds=0;
     const waiting=document.createElement('div');waiting.textContent='…';waiting.setAttribute('role','status');waiting.setAttribute('aria-label','Ожидание ответа');waiting.style.cssText='padding:8px 18px;font-size:26px;opacity:.65;';
 
@@ -399,13 +399,13 @@
       if (!conversation.some(m=>m.role==='user'||m.role==='model')) bubble('model', currentGreeting());
       for (const msg of conversation) bubble(msg.role, msg.text);
       if(pendingDelivery)bubble('user',pendingDelivery.question);
-      if(busy&&pendingDelivery){container.appendChild(waiting);container.scrollTop=container.scrollHeight;}
+      if((busy||recoveryTimer)&&pendingDelivery){container.appendChild(waiting);container.scrollTop=container.scrollHeight;}
     }
     function resize() {
       input.style.height = 'auto';
       input.style.height = Math.min(Math.max(input.scrollHeight, 50), 152) + 'px';
     }
-    function setBusy(value) { busy = value; if(value&&pendingDelivery){container.appendChild(waiting);container.scrollTop=container.scrollHeight;}else waiting.remove(); send.disabled = value; input.disabled = value; newButton.disabled = value; }
+    function setBusy(value) { busy = value; if((value||recoveryTimer)&&pendingDelivery){container.appendChild(waiting);container.scrollTop=container.scrollHeight;}else waiting.remove(); send.disabled = value; input.disabled = value; newButton.disabled = value; }
     function applyLimitLock() {
       if (unlockTimer) clearTimeout(unlockTimer);
       unlockTimer = 0;
