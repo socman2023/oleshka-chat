@@ -236,6 +236,7 @@
       <div class="dialog-actions"><button class="cancel" value="cancel" type="submit">Отмена</button><button class="yes" id="confirm-new" value="confirm" type="submit">Новый разговор</button></div>
     </form>
   </dialog>
+  <script src="./assets/delivery.js?v=20261130"></script>
   <script>
   (() => {
     'use strict';
@@ -350,7 +351,8 @@
       const x = Array.from(b, v => v.toString(16).padStart(2,'0')).join('');
       return x.slice(0,8)+'-'+x.slice(8,12)+'-'+x.slice(12,16)+'-'+x.slice(16,20)+'-'+x.slice(20);
     }
-    let conversation = [];
+    let conversation = [], pendingDelivery=null;
+    const retryDelivery=document.createElement('button');retryDelivery.type='button';retryDelivery.className='new-chat';retryDelivery.textContent='Проверить получение ответа';retryDelivery.hidden=true;errorBox.after(retryDelivery);
 
     function loadSaved() {
       try {
@@ -360,6 +362,7 @@
         }
         if (typeof data.focusDate === 'string') focusDate = data.focusDate;
         if (typeof data.conversationId === 'string' && /^[0-9a-f-]{36}$/i.test(data.conversationId)) conversationId = data.conversationId;
+        if(HeroDelivery.valid(data.pendingDelivery,conversationId))pendingDelivery=data.pendingDelivery;
         if (Number.isInteger(data.greetingId) && data.greetingId >= 1 && data.greetingId <= 20) greetingId = data.greetingId;
         if (Number.isFinite(data.limitUntil) && data.limitUntil>Date.now()) limitUntil=data.limitUntil;
       } catch (_) { conversation = []; focusDate = ''; }
@@ -371,7 +374,7 @@
       }
     }
     function save() {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ messages: conversation.slice(-MAX_SAVED), focusDate, conversationId, greetingId, limitUntil })); }
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ messages: conversation.slice(-MAX_SAVED), focusDate, conversationId, greetingId, limitUntil,pendingDelivery })); }
       catch (_) { /* Private mode and storage limits: chat remains usable. */ }
     }
     function showError(message) { errorBox.textContent = message; errorBox.hidden = !message; }
@@ -380,7 +383,7 @@
       wrap.className = 'message ' + (role === 'notice' ? 'model' : role) + (pending ? ' pending' : '');
       const name = document.createElement('div');
       name.className = 'byline';
-      name.textContent = role === 'user' ? 'Ты' : 'Олешка';
+      name.textContent = role === 'user' ? 'Ты' : role==='notice'?'Система':'Олешка';
       const body = document.createElement('div');
       body.className = 'bubble';
       body.textContent = text; // Never insert model text as HTML.
@@ -399,6 +402,7 @@
       container.replaceChildren();
       if (!conversation.some(m=>m.role==='user'||m.role==='model')) bubble('model', currentGreeting());
       for (const msg of conversation) bubble(msg.role, msg.text);
+      if(pendingDelivery)bubble('user',pendingDelivery.question);
     }
     function resize() {
       input.style.height = 'auto';
@@ -408,7 +412,10 @@
     function applyLimitLock() {
       if (unlockTimer) clearTimeout(unlockTimer);
       unlockTimer = 0;
+      retryDelivery.hidden=!pendingDelivery||busy;
+      retryDelivery.textContent=pendingDelivery?.notFound?'Повторить отправку того же запроса':'Проверить получение ответа';
       if (busy || !initialized) return;
+      if(pendingDelivery){input.disabled=true;send.disabled=true;return;}
       const remaining = limitUntil - Date.now();
       if (remaining > 0) {
         input.disabled = true; send.disabled = true;
@@ -427,65 +434,44 @@
       if (limitUntil>Date.now()) { showError(''); return; }
       if (limitUntil) {limitUntil=0;save();}
       showError('');
-      const previous = conversation.filter(m=>m.role==='user'||m.role==='model').slice(-MAX_CONTEXT);
-      const userNode = bubble('user', question);
-      const pending = bubble('model', 'Пишет…', true);
-      input.value = '';
-      resize();
-      setBusy(true);
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 75000);
-      try {
-        const response = await fetch(API, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
-          body: JSON.stringify({ message: question, history: previous, focusDate, conversationId, greetingId, vkLaunch, vkFirstName, vkFirstNameUserId })
-        });
-        // Never render a technical upstream error or HTML response to visitors.
-        const data = await response.json().catch(()=>null);
-        if (response.status === 429 && data?.error === 'quota_exhausted') {
-          pending.remove(); userNode.remove();
-          input.value=question; resize();
-          addNotice(typeof data.reply==='string' && data.reply.trim() ?
-            data.reply : 'Ух, нынче разговоров у меня уже через край. Давай завтра продолжим, а?');
-          if(Number.isFinite(Number(data.retryAt)) && Number(data.retryAt)>Date.now())
-            limitUntil=Number(data.retryAt);
-          save();
-          return;
-        }
-        if (!response.ok) {
-          pending.remove(); userNode.remove();
-          input.value=question; resize();
-          const allowed=['provider_quota','provider_busy','service_unavailable',
-            'response_blocked','temporary_unavailable','knowledge_unavailable',
-            'configuration_error'].includes(data?.error);
-          addNotice(allowed && typeof data?.reply==='string' && data.reply.trim() ?
-            data.reply : FAILURE_NOTICE);
-          return;
-        }
-        if(typeof data?.reply!=='string'||!data.reply.trim())
-          throw new Error('empty_response');
-        pending.remove();
-        bubble('model', data.reply);
-        conversation.push({role: 'user', text: question}, {role: 'model', text: data.reply});
-        conversation = conversation.slice(-MAX_SAVED);
-        focusDate = typeof data.knowledge?.focusDate === 'string' ? data.knowledge.focusDate : '';
-        if (typeof data.conversationId === 'string' && /^[0-9a-f-]{36}$/i.test(data.conversationId)) conversationId = data.conversationId;
-        if (Number.isInteger(data.greetingId) && data.greetingId >= 1 && data.greetingId <= 20) greetingId = data.greetingId;
-        if (Number.isFinite(data.limitUntil) && data.limitUntil>Date.now()) limitUntil=data.limitUntil;
-        save();
-      } catch (error) {
-        pending.remove();
-        userNode.remove();
-        input.value = question;
-        resize();
-        addNotice(FAILURE_NOTICE);
-      } finally {
-        clearTimeout(timeoutId);
-        setBusy(false);
-        applyLimitLock();
-        if (!input.disabled) input.focus();
-      }
+      if(pendingDelivery)return;
+      pendingDelivery=HeroDelivery.newPending(conversationId,question);
+      input.value='';resize();save();render();
+      await deliverPending('submit',true);
     });
+    async function deliverPending(mode,allowLegacy=false){
+      if(busy||!pendingDelivery||!initialized)return;
+      const p=pendingDelivery;
+      const history=conversation.filter(m=>(m.role==='user'||m.role==='model')&&!m.deliveryFailed).slice(-MAX_CONTEXT)
+        .map(m=>({role:m.role,text:m.text}));
+      const payload={message:p.question,history,focusDate,conversationId:p.conversationId,
+        greetingId,vkLaunch,vkFirstName,vkFirstNameUserId};
+      setBusy(true);retryDelivery.hidden=true;
+      const onPhase=phase=>{showError(phase==='recovering'?'Связь прервалась. Проверяю, готов ли ответ…':'Запрос отправлен. Ожидаю ответ…');save();};
+      try{
+        const r=mode==='recover'?await HeroDelivery.recover(API,p,{onPhase}):
+          await HeroDelivery.submit(API,p,payload,{allowLegacy,onPhase});
+        if(r.state==='ready'){
+          conversation.push({role:'user',text:p.question},{role:'model',text:r.data.reply});
+          conversation=conversation.slice(-MAX_SAVED);
+          if(typeof r.data.knowledge?.focusDate==='string')focusDate=r.data.knowledge.focusDate;
+          if(Number.isInteger(r.data.greetingId)&&r.data.greetingId>=1&&r.data.greetingId<=20)greetingId=r.data.greetingId;
+          if(Number.isFinite(r.data.limitUntil)&&r.data.limitUntil>Date.now())limitUntil=r.data.limitUntil;
+          pendingDelivery=null;save();render();showError('');
+          if(!r.legacy)void HeroDelivery.ack(API,p);
+        }else if(r.state==='failed'){
+          conversation.push({role:'user',text:p.question,deliveryFailed:true});
+          pendingDelivery=null;
+          if(Number.isFinite(Number(r.data?.retryAt))&&Number(r.data.retryAt)>Date.now())limitUntil=Number(r.data.retryAt);
+          save();render();addNotice(HeroDelivery.errorText(r.data));
+          if(!r.legacy&&r.data?.delivery==='complete')void HeroDelivery.ack(API,p);
+        }else{
+          save();showError(p.notFound?'Сервер пока не зарегистрировал запрос. Можно повторить отправку с тем же идентификатором.':'Ответ пока не получен. Нажми «Проверить получение ответа» — готовый ответ будет восстановлен без повторной генерации.');
+        }
+      }catch{save();showError('Связь прервалась. Вопрос сохранён; можно проверить получение ответа.');}
+      finally{setBusy(false);applyLimitLock();if(!input.disabled)input.focus();}
+    }
+    retryDelivery.addEventListener('click',()=>void deliverPending(pendingDelivery?.notFound?'submit':'recover'));
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
@@ -494,7 +480,7 @@
     });
     input.addEventListener('input', resize);
     function clearConversation() {
-      conversation = [];
+      conversation = [];pendingDelivery=null;
       focusDate = '';
       conversationId = newConversationId();
       greetingId = selectGreeting(greetingId);
@@ -507,7 +493,7 @@
     }
     newButton.addEventListener('click', () => {
       if (busy) return;
-      if (!conversation.length) { clearConversation(); return; }
+      if (!conversation.length&&!pendingDelivery) { clearConversation(); return; }
       newDialog.showModal();
     });
     confirmNew.addEventListener('click', clearConversation);
@@ -548,6 +534,7 @@
       initialized=true;
       render();resize();
       applyLimitLock();
+      if(pendingDelivery)void deliverPending('recover');
     }
     input.disabled=true; send.disabled=true;
     startChat().catch(()=>{initialized=true;render();resize();applyLimitLock();});
