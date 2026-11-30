@@ -236,7 +236,7 @@
       <div class="dialog-actions"><button class="cancel" value="cancel" type="submit">Отмена</button><button class="yes" id="confirm-new" value="confirm" type="submit">Новый разговор</button></div>
     </form>
   </dialog>
-  <script src="./assets/delivery.js?v=20261130b"></script>
+  <script src="./assets/delivery.js?v=20261130d"></script>
   <script>
   (() => {
     'use strict';
@@ -353,7 +353,7 @@
     }
     let conversation = [], pendingDelivery=null;
     const retryDelivery=document.createElement('button');retryDelivery.type='button';retryDelivery.className='new-chat';retryDelivery.style.cssText='align-self:center;';retryDelivery.textContent='Повторить';retryDelivery.hidden=true;errorBox.after(retryDelivery);
-    let recoveryTimer=0, recoveryRounds=0;
+    let recoveryTimer=0, recoveryRounds=0, activeDelivery=null;
     const waiting=document.createElement('div');waiting.textContent='…';waiting.setAttribute('role','status');waiting.setAttribute('aria-label','Ожидание ответа');waiting.style.cssText='padding:8px 18px;font-size:26px;opacity:.65;';
 
     function loadSaved() {
@@ -405,13 +405,12 @@
       input.style.height = 'auto';
       input.style.height = Math.min(Math.max(input.scrollHeight, 50), 152) + 'px';
     }
-    function setBusy(value) { busy = value; if((value||recoveryTimer)&&pendingDelivery){container.appendChild(waiting);container.scrollTop=container.scrollHeight;}else waiting.remove(); send.disabled = value; input.disabled = value; newButton.disabled = value; }
+    function setBusy(value) { busy = value; if((value||recoveryTimer)&&pendingDelivery){container.appendChild(waiting);container.scrollTop=container.scrollHeight;}else waiting.remove(); newButton.disabled = false; }
     function applyLimitLock() {
       if (unlockTimer) clearTimeout(unlockTimer);
       unlockTimer = 0;
       retryDelivery.hidden=!pendingDelivery||busy||!!recoveryTimer;
-      if (busy || !initialized) return;
-      if(pendingDelivery){input.disabled=true;send.disabled=true;return;}
+      if (!initialized) return;
       const remaining = limitUntil - Date.now();
       if (remaining > 0) {
         input.disabled = true; send.disabled = true;
@@ -426,11 +425,11 @@
     form.addEventListener('submit', async event => {
       event.preventDefault();
       const question = input.value.trim();
-      if (!question || busy || !initialized) return;
+      if (!question || !initialized) return;
       if (limitUntil>Date.now()) { showError(''); return; }
       if (limitUntil) {limitUntil=0;save();}
       showError('');
-      if(pendingDelivery)return;
+      if(pendingDelivery)abandonPending(true);
       recoveryRounds=0;
       pendingDelivery=HeroDelivery.newPending(conversationId,question);
       input.value='';resize();save();render();
@@ -439,15 +438,18 @@
     async function deliverPending(mode,allowLegacy=false){
       if(busy||!pendingDelivery||!initialized)return;
       const p=pendingDelivery;
+      const operation=new AbortController();activeDelivery=operation;
       const history=conversation.filter(m=>(m.role==='user'||m.role==='model')&&!m.deliveryFailed).slice(-MAX_CONTEXT)
         .map(m=>({role:m.role,text:m.text}));
       const payload={message:p.question,history,focusDate,conversationId:p.conversationId,
         greetingId,vkLaunch,vkFirstName,vkFirstNameUserId};
       clearTimeout(recoveryTimer);recoveryTimer=0;showError('');setBusy(true);retryDelivery.hidden=true;
-      const onPhase=()=>{save();};
+      const current=()=>pendingDelivery===p&&conversationId===p.conversationId&&activeDelivery===operation;
+      const onPhase=()=>{if(current())save();};
       try{
-        const r=mode==='recover'?await HeroDelivery.recover(API,p,{onPhase}):
-          await HeroDelivery.submit(API,p,payload,{allowLegacy,onPhase});
+        const r=mode==='recover'?await HeroDelivery.recover(API,p,{onPhase,signal:operation.signal}):
+          await HeroDelivery.submit(API,p,payload,{allowLegacy,onPhase,signal:operation.signal});
+        if(!current())return;
         if(r.state==='ready'){
           conversation.push({role:'user',text:p.question},{role:'model',text:r.data.reply});
           conversation=conversation.slice(-MAX_SAVED);
@@ -465,8 +467,20 @@
         }else{
           save();scheduleRecovery();
         }
-      }catch{save();scheduleRecovery();}
-      finally{setBusy(false);applyLimitLock();if(!input.disabled)input.focus();}
+      }catch{if(current()){save();scheduleRecovery();}}
+      finally{if(activeDelivery===operation){activeDelivery=null;setBusy(false);applyLimitLock();if(!input.disabled)input.focus();}}
+    }
+    function abandonPending(keepQuestion){
+      const p=pendingDelivery;
+      const operation=activeDelivery;
+      activeDelivery=null;
+      pendingDelivery=null;
+      clearTimeout(recoveryTimer);recoveryTimer=0;recoveryRounds=0;
+      if(operation)operation.abort();
+      if(keepQuestion&&p)conversation.push({role:'user',text:p.question,deliveryFailed:true});
+      setBusy(false);
+      save();
+      applyLimitLock();
     }
     function scheduleRecovery(){
       if(!pendingDelivery)return;
@@ -486,19 +500,18 @@
     });
     input.addEventListener('input', resize);
     function clearConversation() {
-      conversation = [];pendingDelivery=null;clearTimeout(recoveryTimer);recoveryTimer=0;recoveryRounds=0;
+      abandonPending(false);conversation = [];
       focusDate = '';
       conversationId = newConversationId();
       greetingId = selectGreeting(greetingId);
       try { localStorage.removeItem(STORAGE_KEY); } catch (_) { /* no storage access */ }
-      showError('');
+      showError('');input.value='';resize();
       save();
       render();
       applyLimitLock();
       if (!input.disabled) input.focus();
     }
     newButton.addEventListener('click', () => {
-      if (busy) return;
       if (!conversation.length&&!pendingDelivery) { clearConversation(); return; }
       newDialog.showModal();
     });
