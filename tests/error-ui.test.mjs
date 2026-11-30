@@ -13,13 +13,16 @@ test('the exact Oleshka service address and chat history are preserved',()=>{
  assert(html.includes('oleshka-native-chat-v1'));
  assert(html.includes('vkLaunch'));
 });
-test('Gemini and Cloudflare errors become in-character notices, not raw errors',()=>{
- assert(html.includes("const data = await response.json().catch(()=>null)"));
- assert(html.includes("addNotice(FAILURE_NOTICE)"));
- assert(html.includes("conversation.push({role:'notice',text})"));
- assert(html.includes("m.role==='user'||m.role==='model'"));
- assert(html.includes("data?.error === 'quota_exhausted'"));
- assert(!html.includes("showError(error.message)"));
+test('errors preserve the question and recover a pending request instead of masquerading as hero speech',()=>{
+ assert(html.includes('pendingDelivery=HeroDelivery.newPending(conversationId,question)'));
+ assert(html.includes("HeroDelivery.recover(API,p,{onPhase})"));
+ assert(html.includes("HeroDelivery.submit(API,p,payload,{allowLegacy,onPhase})"));
+ assert(html.includes("deliveryFailed:true"));
+ assert(html.includes("role==='notice'?'Система':'Олешка'"));
+ assert(!html.includes("userNode.remove()"));
+ assert(html.includes("HeroDelivery.ack(API,p)"));
+ assert(html.includes("pendingDelivery=null;save();render();"));
+ assert(html.includes("!m.deliveryFailed"));
 });
 test('the input automatically unlocks after the server-announced reset time',()=>{
  assert(html.includes('function applyLimitLock()'));
