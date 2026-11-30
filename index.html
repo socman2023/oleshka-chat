@@ -236,7 +236,7 @@
       <div class="dialog-actions"><button class="cancel" value="cancel" type="submit">Отмена</button><button class="yes" id="confirm-new" value="confirm" type="submit">Новый разговор</button></div>
     </form>
   </dialog>
-  <script src="./assets/delivery.js?v=20261130"></script>
+  <script src="./assets/delivery.js?v=20261130b"></script>
   <script>
   (() => {
     'use strict';
@@ -352,13 +352,15 @@
       return x.slice(0,8)+'-'+x.slice(8,12)+'-'+x.slice(12,16)+'-'+x.slice(16,20)+'-'+x.slice(20);
     }
     let conversation = [], pendingDelivery=null;
-    const retryDelivery=document.createElement('button');retryDelivery.type='button';retryDelivery.className='new-chat';retryDelivery.textContent='Проверить получение ответа';retryDelivery.hidden=true;errorBox.after(retryDelivery);
+    const retryDelivery=document.createElement('button');retryDelivery.type='button';retryDelivery.className='new-chat';retryDelivery.textContent='Повторить';retryDelivery.hidden=true;errorBox.after(retryDelivery);
+    let recoveryTimer=0, recoveryRounds=0;
+    const waiting=document.createElement('div');waiting.textContent='…';waiting.setAttribute('role','status');waiting.setAttribute('aria-label','Ожидание ответа');waiting.style.cssText='padding:8px 18px;font-size:26px;opacity:.65;';
 
     function loadSaved() {
       try {
         const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
         if (Array.isArray(data.messages)) {
-          conversation = data.messages.filter(m => m && (m.role === 'user' || m.role === 'model' || m.role === 'notice') && typeof m.text === 'string').slice(-MAX_SAVED);
+          conversation = data.messages.filter(m => m && (m.role === 'user' || m.role === 'model') && typeof m.text === 'string').slice(-MAX_SAVED);
         }
         if (typeof data.focusDate === 'string') focusDate = data.focusDate;
         if (typeof data.conversationId === 'string' && /^[0-9a-f-]{36}$/i.test(data.conversationId)) conversationId = data.conversationId;
@@ -392,28 +394,22 @@
       container.scrollTop = container.scrollHeight;
       return wrap;
     }
-    function addNotice(text) {
-      bubble('notice', text);
-      conversation.push({role:'notice',text});
-      conversation=conversation.slice(-MAX_SAVED);
-      save();
-    }
     function render() {
       container.replaceChildren();
       if (!conversation.some(m=>m.role==='user'||m.role==='model')) bubble('model', currentGreeting());
       for (const msg of conversation) bubble(msg.role, msg.text);
       if(pendingDelivery)bubble('user',pendingDelivery.question);
+      if(busy&&pendingDelivery){container.appendChild(waiting);container.scrollTop=container.scrollHeight;}
     }
     function resize() {
       input.style.height = 'auto';
       input.style.height = Math.min(Math.max(input.scrollHeight, 50), 152) + 'px';
     }
-    function setBusy(value) { busy = value; send.disabled = value; input.disabled = value; newButton.disabled = value; }
+    function setBusy(value) { busy = value; if(value&&pendingDelivery){container.appendChild(waiting);container.scrollTop=container.scrollHeight;}else waiting.remove(); send.disabled = value; input.disabled = value; newButton.disabled = value; }
     function applyLimitLock() {
       if (unlockTimer) clearTimeout(unlockTimer);
       unlockTimer = 0;
-      retryDelivery.hidden=!pendingDelivery||busy;
-      retryDelivery.textContent=pendingDelivery?.notFound?'Повторить отправку того же запроса':'Проверить получение ответа';
+      retryDelivery.hidden=!pendingDelivery||busy||!!recoveryTimer;
       if (busy || !initialized) return;
       if(pendingDelivery){input.disabled=true;send.disabled=true;return;}
       const remaining = limitUntil - Date.now();
@@ -435,6 +431,7 @@
       if (limitUntil) {limitUntil=0;save();}
       showError('');
       if(pendingDelivery)return;
+      recoveryRounds=0;
       pendingDelivery=HeroDelivery.newPending(conversationId,question);
       input.value='';resize();save();render();
       await deliverPending('submit',true);
@@ -446,8 +443,8 @@
         .map(m=>({role:m.role,text:m.text}));
       const payload={message:p.question,history,focusDate,conversationId:p.conversationId,
         greetingId,vkLaunch,vkFirstName,vkFirstNameUserId};
-      setBusy(true);retryDelivery.hidden=true;
-      const onPhase=phase=>{showError(phase==='recovering'?'Связь прервалась. Проверяю, готов ли ответ…':'Запрос отправлен. Ожидаю ответ…');save();};
+      clearTimeout(recoveryTimer);recoveryTimer=0;showError('');setBusy(true);retryDelivery.hidden=true;
+      const onPhase=()=>{save();};
       try{
         const r=mode==='recover'?await HeroDelivery.recover(API,p,{onPhase}):
           await HeroDelivery.submit(API,p,payload,{allowLegacy,onPhase});
@@ -463,15 +460,24 @@
           conversation.push({role:'user',text:p.question,deliveryFailed:true});
           pendingDelivery=null;
           if(Number.isFinite(Number(r.data?.retryAt))&&Number(r.data.retryAt)>Date.now())limitUntil=Number(r.data.retryAt);
-          save();render();addNotice(HeroDelivery.errorText(r.data));
+          save();render();showError('Попробуй немного позже.');
           if(!r.legacy&&r.data?.delivery==='complete')void HeroDelivery.ack(API,p);
         }else{
-          save();showError(p.notFound?'Сервер пока не зарегистрировал запрос. Можно повторить отправку с тем же идентификатором.':'Ответ пока не получен. Нажми «Проверить получение ответа» — готовый ответ будет восстановлен без повторной генерации.');
+          save();scheduleRecovery();
         }
-      }catch{save();showError('Связь прервалась. Вопрос сохранён; можно проверить получение ответа.');}
+      }catch{save();scheduleRecovery();}
       finally{setBusy(false);applyLimitLock();if(!input.disabled)input.focus();}
     }
-    retryDelivery.addEventListener('click',()=>void deliverPending(pendingDelivery?.notFound?'submit':'recover'));
+    function scheduleRecovery(){
+      if(!pendingDelivery)return;
+      if(recoveryRounds<2){
+        recoveryRounds++;
+        clearTimeout(recoveryTimer);
+        recoveryTimer=setTimeout(()=>{recoveryTimer=0;if(pendingDelivery&&!busy)void deliverPending('recover');},5000*recoveryRounds);
+      }else{showError('Попробуй ещё раз.');}
+    }
+    window.addEventListener('online',()=>{if(pendingDelivery&&!busy){recoveryRounds=0;void deliverPending('recover');}});
+    retryDelivery.addEventListener('click',()=>{recoveryRounds=0;void deliverPending(pendingDelivery?.notFound?'submit':'recover');});
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
@@ -480,7 +486,7 @@
     });
     input.addEventListener('input', resize);
     function clearConversation() {
-      conversation = [];pendingDelivery=null;
+      conversation = [];pendingDelivery=null;clearTimeout(recoveryTimer);recoveryTimer=0;recoveryRounds=0;
       focusDate = '';
       conversationId = newConversationId();
       greetingId = selectGreeting(greetingId);
