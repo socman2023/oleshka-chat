@@ -236,7 +236,7 @@
       <div class="dialog-actions"><button class="cancel" value="cancel" type="submit">Отмена</button><button class="yes" id="confirm-new" value="confirm" type="submit">Новый разговор</button></div>
     </form>
   </dialog>
-  <script src="./assets/delivery.js?v=20261130e"></script>
+  <script src="./assets/delivery.js?v=20261130f"></script>
   <script>
   (() => {
     'use strict';
@@ -484,13 +484,10 @@
     }
     function scheduleRecovery(){
       if(!pendingDelivery)return;
-      if(recoveryRounds<2){
-        recoveryRounds++;
-        clearTimeout(recoveryTimer);
-        recoveryTimer=setTimeout(()=>{recoveryTimer=0;if(pendingDelivery&&!busy)void deliverPending('recover');},5000*recoveryRounds);
-      }else{showError(FAILURE_NOTICE);}
+      clearTimeout(recoveryTimer);recoveryTimer=0;
+      showError(FAILURE_NOTICE);
     }
-    window.addEventListener('online',()=>{if(pendingDelivery&&!busy){recoveryRounds=0;void deliverPending('recover');}});
+    window.addEventListener('online',()=>{if(pendingDelivery&&!busy&&recoveryRounds===0){recoveryRounds=1;void deliverPending('recover');}});
     retryDelivery.addEventListener('click',()=>{recoveryRounds=0;void deliverPending(pendingDelivery?.notFound?'submit':'recover');});
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
