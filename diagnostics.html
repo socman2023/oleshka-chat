@@ -1,0 +1,19 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Проверка соединения с чатами</title><style>body{font:16px system-ui;margin:30px auto;max-width:800px;padding:0 16px;color:#243b3d;background:#f0eadc}button{padding:10px;font:inherit;margin:5px 5px 5px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;padding:15px;border-radius:8px;font-size:13px}</style><h1>Проверка соединения</h1><p>Служебная страница. Проверка не отправляет вопросы героям, не вызывает модели и не списывает лимит. Отчёт не содержит текста переписки, ключей или VK ID.</p><button id="run">Проверить оба чата</button><button id="copy">Копировать отчёт</button><pre id="out">Нажмите «Проверить оба чата».</pre><script>
+const out=document.getElementById('out'),run=document.getElementById('run');
+function recent(){try{const x=JSON.parse(localStorage.getItem('heroes-network-diagnostics-v1')||'[]');return Array.isArray(x)?x.slice(-50):[]}catch{return []}}
+async function probe(url,opts){
+ const start=Date.now();try{const r=await fetch(url,{...opts,cache:'no-store',signal:AbortSignal.timeout(12000)});const text=await r.text();let data;try{data=JSON.parse(text)}catch{}return {http:r.status,ms:Date.now()-start,delivery:data?.delivery||null,json:!!data,code:typeof data?.error==='string'&&/^[a-z0-9_]{1,80}$/i.test(data.error)?data.error:null}}
+ catch(e){return {http:null,ms:Date.now()-start,error:e.name||'network_error'}}
+}
+run.onclick=async()=>{run.disabled=true;const report={time:new Date().toISOString(),origin:location.origin,online:navigator.onLine,recentChatRequests:recent(),probes:[]};
+try{
+for(const hero of ['oleshka','sanko']){
+ const base='https://'+hero+'-chat-api.boysinger2008.workers.dev';
+ const body=JSON.stringify({conversationId:crypto.randomUUID(),deliveryKey:Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join(''),compact:true});
+ const jobs=[['GET status',base+(hero==='sanko'?'/health':'/'),{}],['POST simple',base+'/api/chat/result',{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body}],['POST JSON',base+'/api/chat/result',{method:'POST',headers:{'Content-Type':'application/json'},body}]];
+ const results=await Promise.all(jobs.map(async([type,url,opts])=>({hero,type,...await probe(url,opts)})));
+ report.probes.push(...results);out.textContent=JSON.stringify(report,null,2);
+}
+}catch(e){report.error=e.name||'error'}finally{out.textContent=JSON.stringify(report,null,2);run.disabled=false}};
+document.getElementById('copy').onclick=async()=>{try{await navigator.clipboard.writeText(out.textContent)}catch{const s=window.getSelection();s.removeAllRanges();const r=document.createRange();r.selectNodeContents(out);s.addRange(r)}};
+</script></html>
